@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Camera FOV & Display Visualizer</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      padding: 16px;
+      background: #f5f5f5;
+    }
+    .container {
+      max-width: 700px;
+      margin: 0 auto;
+      background: #fff;
+      padding: 20px;
+      border-radius: 8px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+    }
+    h2 {
+      margin-top: 0;
+      font-size: 1.3rem;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+    .control {
+      flex: 1 1 250px;
+    }
+    label {
+      display: block;
+      font-weight: bold;
+      margin-bottom: 4px;
+    }
+    input[type="range"] {
+      width: 100%;
+    }
+    .value {
+      font-size: 0.9rem;
+      color: #555;
+      margin-top: 2px;
+    }
+    .fov-display {
+      margin-top: 10px;
+      font-weight: bold;
+      font-size: 1.05rem;
+    }
+    canvas {
+      border-radius: 6px;
+      border: 1px solid #ddd;
+      background: linear-gradient(#e9f2ff, #c8d8f0);
+      display: block;
+      margin-top: 16px;
+    }
+    .hint {
+      margin-top: 8px;
+      font-size: 0.85rem;
+      color: #666;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>Camera FOV & Display Visualizer</h2>
+
+    <div class="controls">
+      <div class="control">
+        <label for="height">Display Height (slider, used as width in FOV) (200–700)</label>
+        <input
+          type="range"
+          id="height"
+          min="200"
+          max="700"
+          step="1"
+          value="260"
+        />
+        <div class="value">
+          Current display height value: <span id="heightValue">260</span>
+        </div>
+      </div>
+
+      <div class="control">
+        <label for="distance">Camera Distance (200–1000)</label>
+        <input
+          type="range"
+          id="distance"
+          min="200"
+          max="1000"
+          step="1"
+          value="600"
+        />
+        <div class="value">
+          Current distance: <span id="distanceValue">600</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="fov-display">
+      Field of View (from display “height” & distance): <span id="fovValue">0.00</span>°
+    </div>
+
+    <canvas id="worldCanvas" width="480" height="360"></canvas>
+
+    <div class="hint">
+      Чорний прямокутник — екран 4:3. Фігури рендеряться тільки всередині нього (можуть бути частково видимі).
+      При меншому FOV фігури більші, при більшому — менші. При зміні Camera Distance фігури розсуваються
+      від центру екрана (або стягуються до нього).
+    </div>
+  </div>
+
+  <script>
+    const heightSlider = document.getElementById('height'); // параметр height (логічно ще ширина)
+    const distanceSlider = document.getElementById('distance');
+    const heightValueEl = document.getElementById('heightValue');
+    const distanceValueEl = document.getElementById('distanceValue');
+    const fovValueEl = document.getElementById('fovValue');
+
+    const worldCanvas = document.getElementById('worldCanvas');
+    const worldCtx = worldCanvas.getContext('2d');
+
+    // Базові (центровані) позиції об’єктів у відношенні до екрана
+    const backgroundObjects = [
+      { type: 'triangle', color: '#2ecc71', baseX: -80, baseY: -10, baseSize: 24 },
+      { type: 'circle',   color: '#f1c40f', baseX:  80, baseY:  20, baseSize: 20 },
+      { type: 'square',   color: '#e74c3c', baseX:   0, baseY:  70, baseSize: 22 },
+    ];
+
+    function calcFov(displayHeightValue, distance) {
+      // Логіка НЕ змінена: height використовується як "ширина" в FOV
+      return (360 * Math.atan((displayHeightValue / 2) / distance)) / Math.PI;
+    }
+
+    function mapRange(value, inMin, inMax, outMin, outMax) {
+      const t = (value - inMin) / (inMax - inMin);
+      return outMin + t * (outMax - outMin);
+    }
+
+    function clamp(v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
+    function getFovScale(fovDeg) {
+      const baseFov = 60;
+      let scale = baseFov / fovDeg;
+      scale = clamp(scale, 0.4, 3.0);
+      return scale;
+    }
+
+    function drawWorld(fovDeg, displayHeightValue, distance) {
+      const w = worldCanvas.width;
+      const h = worldCanvas.height;
+
+      worldCtx.clearRect(0, 0, w, h);
+
+      // Ground
+      worldCtx.fillStyle = '#a6c48a';
+      worldCtx.fillRect(0, h * 0.7, w, h * 0.3);
+
+      // Екран 4:3
+      const screenWidthPx = mapRange(displayHeightValue, 200, 700, 160, 420);
+      const screenHeightPx = screenWidthPx * 3 / 4; // 4:3
+      const screenCenterX = w / 2;
+      const screenY = 120;
+
+      const screenLeftX = screenCenterX - screenWidthPx / 2;
+      const screenRightX = screenCenterX + screenWidthPx / 2;
+      const screenTopY = screenY - screenHeightPx / 2;
+      const screenBottomY = screenY + screenHeightPx / 2;
+
+      // Чорний екран (фон)
+      worldCtx.fillStyle = '#111';
+      worldCtx.fillRect(screenLeftX, screenTopY, screenWidthPx, screenHeightPx);
+
+      // Масштаб фігур в залежності від FOV
+      const fovScale = getFovScale(fovDeg);
+
+      // Масштаб розсування фігур від центру в залежності від distance
+      // 200 -> 0.6 (ближче до центру), 1000 -> 1.6 (далі від центру)
+      const offsetScale = mapRange(distance, 200, 1000, 0.6, 1.6);
+
+      // Малюємо фігури з clip за екраном
+      worldCtx.save();
+      worldCtx.beginPath();
+      worldCtx.rect(screenLeftX, screenTopY, screenWidthPx, screenHeightPx);
+      worldCtx.clip();
+
+      for (const obj of backgroundObjects) {
+        // відносні координати від центру екрана
+        const relX = obj.baseX * offsetScale;
+        const relY = obj.baseY * offsetScale;
+
+        const x = screenCenterX + relX;
+        const y = screenY + relY;
+
+        const size = obj.baseSize * fovScale;
+
+        worldCtx.save();
+
+        const lineWidth = clamp(2 * fovScale, 1, 6);
+        worldCtx.lineWidth = lineWidth;
+        worldCtx.strokeStyle = '#00000055';
+
+        switch (obj.type) {
+          case 'triangle':
+            worldCtx.fillStyle = obj.color;
+            worldCtx.beginPath();
+            worldCtx.moveTo(x, y - size);
+            worldCtx.lineTo(x - size, y + size);
+            worldCtx.lineTo(x + size, y + size);
+            worldCtx.closePath();
+            worldCtx.fill();
+            worldCtx.stroke();
+            break;
+          case 'circle':
+            worldCtx.fillStyle = obj.color;
+            worldCtx.beginPath();
+            worldCtx.arc(x, y, size, 0, Math.PI * 2);
+            worldCtx.fill();
+            worldCtx.stroke();
+            break;
+          case 'square':
+            worldCtx.fillStyle = obj.color;
+            worldCtx.fillRect(x - size, y - size, size * 2, size * 2);
+            worldCtx.strokeRect(x - size, y - size, size * 2, size * 2);
+            break;
+        }
+
+        worldCtx.restore();
+      }
+      worldCtx.restore();
+
+      // Рамка екрана
+      worldCtx.strokeStyle = '#ffffff';
+      worldCtx.lineWidth = 2;
+      worldCtx.strokeRect(screenLeftX + 3, screenTopY + 3, screenWidthPx - 6, screenHeightPx - 6);
+
+      // Камера
+      const camX = w / 2;
+      const camY = mapRange(distance, 200, 1000, screenY + 90, h - 30);
+
+      worldCtx.fillStyle = '#333';
+      worldCtx.beginPath();
+      worldCtx.arc(camX, camY, 8, 0, Math.PI * 2);
+      worldCtx.fill();
+      worldCtx.fillStyle = '#222';
+      worldCtx.fillRect(camX - 6, camY - 4, 12, -12);
+
+      // Промені FOV до країв екрана
+      worldCtx.strokeStyle = '#0078d4';
+      worldCtx.lineWidth = 2;
+      worldCtx.beginPath();
+      worldCtx.moveTo(camX, camY);
+      worldCtx.lineTo(screenLeftX, screenY);
+      worldCtx.moveTo(camX, camY);
+      worldCtx.lineTo(screenRightX, screenY);
+      worldCtx.stroke();
+
+      worldCtx.fillStyle = 'rgba(0, 120, 212, 0.18)';
+      worldCtx.beginPath();
+      worldCtx.moveTo(camX, camY);
+      worldCtx.lineTo(screenLeftX, screenY);
+      worldCtx.lineTo(screenRightX, screenY);
+      worldCtx.closePath();
+      worldCtx.fill();
+
+      // Текст
+      worldCtx.fillStyle = '#000';
+      worldCtx.font = '12px Arial';
+      worldCtx.fillText(`Display height value (used as width): ${displayHeightValue.toFixed(0)}`, 10, 20);
+      worldCtx.fillText(`Camera distance: ${distance.toFixed(0)}`, 10, 36);
+      worldCtx.fillText(`FOV: ${fovDeg.toFixed(2)}°`, 10, 52);
+      worldCtx.fillText(`FOV scale (zoom): ${getFovScale(fovDeg).toFixed(2)}x`, 10, 68);
+      worldCtx.fillText(`Objects offset scale: ${offsetScale.toFixed(2)}x`, 10, 84);
+    }
+
+    function update() {
+      const displayHeightValue = parseFloat(heightSlider.value); // height-параметр (логічно ширина)
+      const distance = parseFloat(distanceSlider.value);
+
+      heightValueEl.textContent = displayHeightValue.toFixed(0);
+      distanceValueEl.textContent = distance.toFixed(0);
+
+      const fov = calcFov(displayHeightValue, distance);
+      fovValueEl.textContent = fov.toFixed(2);
+
+      drawWorld(fov, displayHeightValue, distance);
+    }
+
+    heightSlider.addEventListener('input', update);
+    distanceSlider.addEventListener('input', update);
+
+    // Initial draw
+    update();
+  </script>
+</body>
+</html>
